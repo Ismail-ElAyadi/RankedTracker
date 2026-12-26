@@ -69,6 +69,10 @@ public sealed class MatchParticipant
     public int Item5 { get; set; }
     public int Item6 { get; set; }
     public MatchPerks? Perks { get; set; }
+    public int ChampLevel { get; set; }
+    public int Summoner1Id { get; set; }
+    public int Summoner2Id { get; set; }
+    public int GoldEarned { get; set; }
 
     public int CreepScore => TotalMinionsKilled + NeutralMinionsKilled;
 

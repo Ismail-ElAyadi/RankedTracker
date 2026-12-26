@@ -23,6 +23,9 @@ public sealed class RiotOptions
 public sealed class TrackingOptions
 {
     public const string Section = "Tracking";
+    public const string DefaultMatchPageUrlTemplate = "https://dpm.lol/{gameName}-{tagLine}?match={gameId}";
+    /// <summary>Défaut de la version 1.0, recopié dans les appsettings.json existants.</summary>
+    public const string LegacyMatchPageUrlTemplate = "https://www.leagueofgraphs.com/match/{region}/{gameId}";
 
     public int PollIntervalMinutes { get; set; } = 2;
     public int InitialMatchCount { get; set; } = 3;
@@ -32,5 +35,6 @@ public sealed class TrackingOptions
     public int MaxPlayersPerGuild { get; set; } = 50;
     public string DatabasePath { get; set; } = "botdata.db";
     public string DataDragonLocale { get; set; } = "fr_FR";
-    public string MatchPageUrlTemplate { get; set; } = "https://www.leagueofgraphs.com/match/{region}/{gameId}";
+    public string MatchPageUrlTemplate { get; set; } = DefaultMatchPageUrlTemplate;
+    public bool BannerEnabled { get; set; } = true;
 }

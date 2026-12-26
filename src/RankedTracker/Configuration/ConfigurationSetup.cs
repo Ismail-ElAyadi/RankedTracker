@@ -36,6 +36,13 @@ public static class ConfigurationSetup
             .Validate(o => !string.IsNullOrWhiteSpace(o.DataDragonLocale), "Tracking:DataDragonLocale est vide.")
             .ValidateOnStart();
 
+        // Migration : l'ancien défaut recopié tel quel n'était pas un choix de l'utilisateur.
+        services.PostConfigure<TrackingOptions>(o =>
+        {
+            if (o.MatchPageUrlTemplate == TrackingOptions.LegacyMatchPageUrlTemplate)
+                o.MatchPageUrlTemplate = TrackingOptions.DefaultMatchPageUrlTemplate;
+        });
+
         return services;
     }
 

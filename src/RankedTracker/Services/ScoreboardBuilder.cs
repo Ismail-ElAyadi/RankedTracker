@@ -40,6 +40,35 @@ public static class ScoreboardBuilder
             .Build();
     }
 
+    public static ScoreboardModel Model(MatchDto match, IDataDragonService dataDragon)
+    {
+        var performances = PerformanceScorer.Rank(match);
+        var maxDamage = match.Info.Participants.Max(p => p.TotalDamageDealtToChampions);
+
+        var teams = match.Info.Participants.GroupBy(p => p.TeamId).OrderBy(g => g.Key).Select(team => new ScoreboardTeam(
+            team.Key == 100,
+            match.IsRemake ? BannerOutcome.Remake : team.First().Win ? BannerOutcome.Victory : BannerOutcome.Defeat,
+            team.Sum(p => p.Kills),
+            TextUtils.Thousands(team.Sum(p => p.GoldEarned)),
+            team.Select(p => new ScoreboardRow
+            {
+                ChampionName = dataDragon.ChampionName(p.ChampionId, p.ChampionName),
+                PortraitUrl = dataDragon.ChampionIconUrl(p.ChampionId),
+                Level = p.ChampLevel,
+                SpellUrls = [dataDragon.SpellIconUrl(p.Summoner1Id), dataDragon.SpellIconUrl(p.Summoner2Id)],
+                Player = PlayerName(p),
+                Kda = $"{p.Kills} / {p.Deaths} / {p.Assists}",
+                Damage = TextUtils.Thousands(p.TotalDamageDealtToChampions),
+                DamageShare = maxDamage <= 0 ? 0 : p.TotalDamageDealtToChampions / (double)maxDamage,
+                Cs = p.CreepScore.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                Items = new[] { p.Item0, p.Item1, p.Item2, p.Item3, p.Item4, p.Item5, p.Item6 }
+                    .Select(id => MatchCardFactory.Slot(id, dataDragon)).ToList(),
+                Badge = match.IsRemake ? null : MatchCardFactory.BadgeFor(performances[p])
+            }).ToList())).ToList();
+
+        return new ScoreboardModel(Queues.Label(match.Info.QueueId), MatchCardFactory.Clock(match.Duration), teams);
+    }
+
     private static string PlayerName(MatchParticipant p) =>
         !string.IsNullOrWhiteSpace(p.RiotIdGameName) ? p.RiotIdGameName
         : !string.IsNullOrWhiteSpace(p.SummonerName) ? p.SummonerName

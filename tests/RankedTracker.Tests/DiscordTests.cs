@@ -10,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 using RankedTracker.Commands;
 using RankedTracker.Models;
 using RankedTracker.Services;
+using RankedTracker.Services.Rendering;
 
 namespace RankedTracker.Tests;
 
@@ -17,6 +18,9 @@ namespace RankedTracker.Tests;
 public sealed class FakeDiscord : IRestClient
 {
     public List<(string Method, string Endpoint, string? Json)> Calls { get; } = [];
+    /// <summary>Envois multipart : fichiers joints par leur nom.</summary>
+    public List<(string Endpoint, string? Json, IReadOnlyList<string> Files)> Uploads { get; } = [];
+    public (HttpStatusCode, string)? UploadError { get; set; }
     public Func<string, string, (HttpStatusCode, string)?> Override { get; set; } = (_, _) => null;
 
     public const string User = """{"id":"900","username":"bot","discriminator":"0000","avatar":null,"bot":true}""";
@@ -37,8 +41,19 @@ public sealed class FakeDiscord : IRestClient
 
     public Task<RestResponse> SendAsync(string method, string endpoint, IReadOnlyDictionary<string, object> multipartParams,
         CancellationToken cancelToken, bool headerOnly = false, string? reason = null,
-        IEnumerable<KeyValuePair<string, IEnumerable<string>>>? requestHeaders = null) =>
-        Handle(method, endpoint, multipartParams.TryGetValue("payload_json", out var payload) ? payload.ToString() : null);
+        IEnumerable<KeyValuePair<string, IEnumerable<string>>>? requestHeaders = null)
+    {
+        var json = multipartParams.TryGetValue("payload_json", out var payload) ? payload.ToString() : null;
+        // MultipartFile est interne à Discord.Net : lu par réflexion.
+        var files = multipartParams.Values
+            .Where(v => v.GetType().Name == "MultipartFile")
+            .Select(v => (string)v.GetType().GetProperty("Filename")!.GetValue(v)!)
+            .ToList();
+        Uploads.Add((endpoint.Split('?')[0], json, files));
+        return UploadError is { } error
+            ? Task.FromResult(new RestResponse(error.Item1, [], new MemoryStream(Encoding.UTF8.GetBytes(error.Item2))))
+            : Handle(method, endpoint, json);
+    }
 
     public static string Message(string channel = "10") =>
         $$"""{"id":"5000","channel_id":"{{channel}}","type":0,"content":"","author":{{User}},"timestamp":"2026-01-01T00:00:00Z","attachments":[],"embeds":[],"mentions":[],"mention_roles":[],"mention_everyone":false,"tts":false,"pinned":false}""";
@@ -80,6 +95,7 @@ public sealed class PublisherTests : IAsyncLifetime
 {
     private readonly FakeDiscord _discord = new();
     private readonly TestDb _db = new();
+    private readonly FakeRenderer _renderer = new();
     private readonly ListLogger<DiscordMatchPublisher> _log = new();
     private DiscordSocketClient _client = null!;
     private DiscordMatchPublisher _publisher = null!;
@@ -88,7 +104,8 @@ public sealed class PublisherTests : IAsyncLifetime
     {
         _client = new DiscordSocketClient(new DiscordSocketConfig { RestClientProvider = _discord.Provider });
         await _client.LoginAsync(TokenType.Bot, "faux-jeton", validateToken: false);
-        _publisher = new DiscordMatchPublisher(_client, new DiscordRestConfig { RestClientProvider = _discord.Provider }, _db, _log);
+        _publisher = new DiscordMatchPublisher(_client, new DiscordRestConfig { RestClientProvider = _discord.Provider },
+            _renderer, _db, _log);
     }
 
     public async Task DisposeAsync()
@@ -247,6 +264,130 @@ public sealed class PublisherTests : IAsyncLifetime
         Assert.DoesNotContain("webhooks/", _log.All);
     }
 
+    private static MatchCard ImageCard() => Card() with
+    {
+        Banner = new BannerModel
+        {
+            Outcome = BannerOutcome.Victory, Queue = "Solo/Duo", Duration = "25:39", ChampionName = "Aatrox",
+            KdaRatio = "7.50 KDA", CsPerMinute = "7.4", KillParticipation = "62%", DamageLabel = "DMG", DamageValue = "23.4k"
+        },
+        Content = "**VICTORY** · **+21 LP** · Aatrox vs Darius · <@42>",
+        AltText = "VICTORY. Aatrox. +21 LP.",
+        FileName = "match-1.png"
+    };
+
+    private static void AssertImageMessage((string Endpoint, string? Json, IReadOnlyList<string> Files) upload, string content)
+    {
+        Assert.Equal(["match-1.png"], upload.Files);
+        var message = Parse(upload.Json!);
+        Assert.Equal(content, message.GetProperty("content").GetString());
+        Assert.Equal("VICTORY. Aatrox. +21 LP.",
+            message.GetProperty("attachments")[0].GetProperty("description").GetString());
+        Assert.True(!message.TryGetProperty("embeds", out var embeds) || embeds.ValueKind != JsonValueKind.Array
+                    || embeds.GetArrayLength() == 0);
+        AssertButtons(message);
+        AssertNoPing(message);
+    }
+
+    [Fact]
+    public async Task Webhook_sends_the_image_with_alt_text_content_buttons_and_no_embed()
+    {
+        var channel = (await Channel(withWebhook: true)).Value;
+
+        var result = await _publisher.PublishAsync(channel, ImageCard());
+
+        Assert.True(result == PublishResult.Published, _log.All + string.Join("\n", _discord.Calls));
+        var upload = Assert.Single(_discord.Uploads);
+        Assert.StartsWith("webhooks/555/", upload.Endpoint);
+        AssertImageMessage(upload, "**VICTORY** · **+21 LP** · Aatrox vs Darius · <@42>");
+        var message = Parse(upload.Json!);
+        Assert.Equal("Shirro0#EUW", message.GetProperty("username").GetString());
+        Assert.Equal("https://example.test/266.png", message.GetProperty("avatar_url").GetString());
+        Assert.DoesNotContain(_discord.Calls, c => c.Method == "POST" && c.Json!.Contains("\"embeds\":[{"));
+    }
+
+    [Fact]
+    public async Task Bot_message_prefixes_the_player_name()
+    {
+        var channel = (await Channel(withWebhook: false)).Value;
+        _discord.Override = (_, endpoint) => endpoint == "channels/10/webhooks"
+            ? FakeDiscord.Error(HttpStatusCode.Forbidden, 50013) : null;
+
+        Assert.Equal(PublishResult.Published, await _publisher.PublishAsync(channel, ImageCard()));
+
+        var upload = Assert.Single(_discord.Uploads);
+        Assert.Equal("channels/10/messages", upload.Endpoint);
+        AssertImageMessage(upload, "**Shirro0\\#EUW** · **VICTORY** · **+21 LP** · Aatrox vs Darius · <@42>");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Failed_rendering_falls_back_to_the_embed(bool withWebhook)
+    {
+        var channel = (await Channel(withWebhook)).Value;
+        if (!withWebhook)
+            _discord.Override = (_, endpoint) => endpoint == "channels/10/webhooks"
+                ? FakeDiscord.Error(HttpStatusCode.Forbidden, 50013) : null;
+        _renderer.Result = null;
+
+        Assert.Equal(PublishResult.Published, await _publisher.PublishAsync(channel, ImageCard()));
+
+        Assert.Empty(_discord.Uploads);
+        var message = Posted(withWebhook ? "webhooks/555/" : "channels/10/messages");
+        var embed = message.TryGetProperty("embeds", out var embeds) ? embeds[0] : message.GetProperty("embed");
+        Assert.Equal("25m 39s • Ranked Solo Duo", embed.GetProperty("title").GetString());
+        AssertButtons(message);
+    }
+
+    [Theory]
+    [InlineData(true, 403, 50013)]
+    [InlineData(true, 403, 50001)]
+    [InlineData(true, 400, 50035)]
+    [InlineData(true, 413, 40005)]
+    [InlineData(false, 403, 50013)]
+    public async Task Refused_file_falls_back_to_the_embed(bool withWebhook, int status, int code)
+    {
+        var channel = (await Channel(withWebhook)).Value;
+        if (!withWebhook)
+            _discord.Override = (_, endpoint) => endpoint == "channels/10/webhooks"
+                ? FakeDiscord.Error(HttpStatusCode.Forbidden, 50013) : null;
+        _discord.UploadError = FakeDiscord.Error((HttpStatusCode)status, code);
+
+        Assert.Equal(PublishResult.Published, await _publisher.PublishAsync(channel, ImageCard()));
+
+        Assert.Single(_discord.Uploads);
+        var message = Posted(withWebhook ? "webhooks/555/" : "channels/10/messages");
+        Assert.True(message.TryGetProperty("embeds", out _) || message.TryGetProperty("embed", out _));
+        Assert.Contains("Joindre des fichiers", _log.All);
+        Assert.DoesNotContain("ancien-jeton", _log.All);
+    }
+
+    [Fact]
+    public async Task Server_error_on_the_upload_is_retried_later_not_downgraded()
+    {
+        var channel = (await Channel(withWebhook: true)).Value;
+        _discord.UploadError = FakeDiscord.Error(HttpStatusCode.InternalServerError, 0);
+
+        Assert.Equal(PublishResult.TransientFailure, await _publisher.PublishAsync(channel, ImageCard()));
+
+        Assert.DoesNotContain(_discord.Calls, c => c.Method == "POST");
+    }
+
+    [Fact]
+    public async Task The_image_is_rendered_once_for_several_channels()
+    {
+        var first = (await Channel(withWebhook: true)).Value;
+        var second = new Data.TrackedChannel { ChannelId = 11, GuildId = 1, WebhookId = 556, WebhookToken = "jeton" };
+        var card = ImageCard();
+
+        await _publisher.PublishAsync(first, card);
+        await _publisher.PublishAsync(second, card);
+
+        Assert.Equal(1, _renderer.Banners);
+        Assert.Equal(2, _discord.Uploads.Count);
+    }
+
     [Fact]
     public async Task Deleted_channel()
     {
@@ -272,6 +413,7 @@ public sealed class CommandRegistrationTests
             .AddSingleton(new EmojiMapper())
             .AddSingleton<IRiotApiClient>(world.Riot)
             .AddSingleton<IDataDragonService>(new FakeDataDragon())
+            .AddSingleton<IMatchImageRenderer>(new FakeRenderer())
             .BuildServiceProvider();
         using var interactions = new InteractionService(client);
         await interactions.AddModulesAsync(typeof(PlayerCommands).Assembly, services);

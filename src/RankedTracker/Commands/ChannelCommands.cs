@@ -32,6 +32,8 @@ public sealed class ChannelCommands(TrackingService tracking) : InteractionModul
             : $"<#{channel.Id}> est déjà configuré.";
         if (!permissions.ManageWebhooks)
             message += "\n⚠️ Sans le droit « Gérer les webhooks », les messages seront envoyés au nom du bot.";
+        if (!permissions.AttachFiles)
+            message += "\n⚠️ Sans le droit « Joindre des fichiers », les parties risquent d'être publiées en texte, sans image.";
         await FollowupAsync(message, ephemeral: true);
     }
 

@@ -22,8 +22,7 @@ public static class MatchEmbedBuilder
             .WithFooter(footer)
             .WithTimestamp(card.Timestamp);
 
-        if (card.ThumbnailUrl is not null)
-            builder.WithThumbnailUrl(card.ThumbnailUrl);
+        // Pas de vignette : elle ramènerait les champs à deux par rangée et allongerait le message.
         if (author is not null)
             builder.WithAuthor(author, card.AvatarUrl);
 

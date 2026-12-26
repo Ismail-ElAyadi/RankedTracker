@@ -9,6 +9,7 @@ using RankedTracker.Configuration;
 using RankedTracker.Data;
 using RankedTracker.Models;
 using RankedTracker.Services;
+using RankedTracker.Services.Rendering;
 
 namespace RankedTracker.Tests;
 
@@ -146,6 +147,12 @@ public sealed class FakeDataDragon : IDataDragonService
     public string RuneName(int runeId) => $"Rune {runeId}";
     public string StyleName(int styleId) => $"Arbre {styleId}";
     public string? ProfileIconUrl(int profileIconId) => null;
+    public string? ItemIconUrl(int itemId) => $"https://ddragon.leagueoflegends.com/item/{itemId}.png";
+    public string? SpellIconUrl(int spellId) => $"https://ddragon.leagueoflegends.com/spell/{spellId}.png";
+    public string? RuneIconUrl(int runeId) => $"https://ddragon.leagueoflegends.com/rune/{runeId}.png";
+    public string? StyleIconUrl(int styleId) => $"https://ddragon.leagueoflegends.com/style/{styleId}.png";
+    public IReadOnlyList<string> ChampionSplashUrls(int championId) =>
+        [$"https://ddragon.leagueoflegends.com/centered/{championId}.jpg", $"https://ddragon.leagueoflegends.com/splash/{championId}.jpg"];
 }
 
 public static class Matches
@@ -231,4 +238,18 @@ public sealed class World : IDisposable
     public void Advance(int minutes) => Time.Advance(TimeSpan.FromMinutes(minutes));
 
     public void Dispose() => Db.Dispose();
+}
+
+public sealed class FakeRenderer : IMatchImageRenderer
+{
+    public byte[]? Result { get; set; } = [0x89, (byte)'P', (byte)'N', (byte)'G', 1, 2, 3, 4, 5];
+    public int Banners { get; private set; }
+
+    public Task<byte[]?> RenderBannerAsync(BannerModel model, CancellationToken ct = default)
+    {
+        Banners++;
+        return Task.FromResult(Result);
+    }
+
+    public Task<byte[]?> RenderScoreboardAsync(ScoreboardModel model, CancellationToken ct = default) => Task.FromResult(Result);
 }

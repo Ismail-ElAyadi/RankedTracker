@@ -33,7 +33,8 @@ public sealed class CardTests
 
             Assert.Equal("25m 39s • Ranked Solo Duo", card.Title);
             Assert.Equal(0x5383E8u, card.Color);
-            Assert.Equal("**VICTORY** as **Aatrox** (Top) vs **Darius**\n<@42>", card.Description);
+            Assert.Equal("**VICTORY** as **Aatrox** (Top) vs **Darius**\n<@42>\n" +
+                         "Item 3078 · Item 3047 · Item 3071 · Item 6333 · Item 3053 · Item 3364", card.Description);
             Assert.Equal("Shirro0#EUW", card.PlayerName);
             Assert.EndsWith("/266.png", card.ThumbnailUrl);
             Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(1767000000000), card.Timestamp);
@@ -44,9 +45,9 @@ public sealed class CardTests
             // Score calculé à la main avec la formule de la conception : 89,8.
             Assert.EndsWith("Score 90/100", Field(card, "Performance"));
             Assert.Equal("Rune 8010\nArbre 8400", Field(card, "Runes"));
-            Assert.Equal("Item 3078 · Item 3047 · Item 3071 · Item 6333 · Item 3053 · Item 3364", Field(card, "Items"));
-            Assert.False(card.Fields.Single(f => f.Name == "Items").Inline);
-            Assert.Equal(["KDA", "Farm & KP", "Damage", "Rank", "Performance", "Runes", "Items"], card.Fields.Select(f => f.Name));
+            // Six champs en ligne : deux rangées au plus.
+            Assert.Equal(["KDA", "Farm & KP", "Damage", "Rank", "Performance", "Runes"], card.Fields.Select(f => f.Name));
+            Assert.All(card.Fields, f => Assert.True(f.Inline));
             Assert.Equal("https://www.leagueofgraphs.com/match/euw/7000000001", card.MatchPageUrl);
             Assert.NotEmpty(card.Footer);
         }
@@ -116,11 +117,11 @@ public sealed class CardTests
     public void Unranked_catch_up_and_no_role()
     {
         Assert.EndsWith("UNRANKED", Field(Card(Matches.Fixture(), rank: new CardRank(RankSnapshot.Unranked)), "Rank"));
-        Assert.Equal("LP non disponible (rattrapage)", Field(Card(Matches.Fixture(), rank: CardRank.CatchUp), "Rank"));
+        Assert.DoesNotContain(Card(Matches.Fixture(), rank: CardRank.CatchUp).Fields, f => f.Name == "Rank");
 
         var match = Matches.Fixture();
         match.Info.Participants[0].TeamPosition = "";
-        Assert.Equal("**VICTORY** as **Aatrox**", Card(match).Description);
+        Assert.StartsWith("**VICTORY** as **Aatrox**\n", Card(match).Description);
     }
 
     [Fact]

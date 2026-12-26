@@ -13,6 +13,7 @@ using Microsoft.Extensions.Options;
 using RankedTracker.Configuration;
 using RankedTracker.Data;
 using RankedTracker.Services;
+using RankedTracker.Services.Rendering;
 
 // Sinon les accents se perdent dès que la sortie est redirigée.
 Console.OutputEncoding = new System.Text.UTF8Encoding(false);
@@ -49,6 +50,11 @@ try
 
     services.AddHttpClient(DataDragonService.HttpClientName, http => http.Timeout = TimeSpan.FromSeconds(15));
     services.AddSingleton<IDataDragonService, DataDragonService>();
+    services.AddHttpClient(GameImageAssets.HttpClientName, http => http.Timeout = TimeSpan.FromSeconds(5));
+    services.AddSingleton<IImageAssets>(provider => new GameImageAssets(
+        provider.GetRequiredService<IHttpClientFactory>(), Path.Combine(root, "cache"),
+        provider.GetRequiredService<ILogger<GameImageAssets>>()));
+    services.AddSingleton<IMatchImageRenderer, MatchImageRenderer>();
     services.AddSingleton(provider => EmojiMapper.Load(Path.Combine(root, "emojis.json"),
         provider.GetRequiredService<ILogger<EmojiMapper>>()));
 

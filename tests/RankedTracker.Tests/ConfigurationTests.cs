@@ -56,6 +56,26 @@ public sealed class ConfigurationTests
             Assert.NotNull(configuration[$"Tracking:{property.Name}"]);
     }
 
+    [Theory]
+    [InlineData(null, TrackingOptions.DefaultMatchPageUrlTemplate)]
+    [InlineData(TrackingOptions.LegacyMatchPageUrlTemplate, TrackingOptions.DefaultMatchPageUrlTemplate)]
+    [InlineData("https://www.op.gg/{region}/{gameId}", "https://www.op.gg/{region}/{gameId}")]
+    public void The_untouched_1_0_match_page_default_is_migrated(string? configured, string expected)
+    {
+        var values = new Dictionary<string, string?>();
+        if (configured is not null)
+            values["Tracking:MatchPageUrlTemplate"] = configured;
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(values).Build());
+        services.AddBotOptions();
+        using var provider = services.BuildServiceProvider();
+
+        var options = provider.GetRequiredService<IOptions<TrackingOptions>>().Value;
+
+        Assert.Equal(expected, options.MatchPageUrlTemplate);
+        Assert.True(options.BannerEnabled);
+    }
+
     [Fact]
     public void Root_is_the_current_directory_only_if_it_has_appsettings()
     {

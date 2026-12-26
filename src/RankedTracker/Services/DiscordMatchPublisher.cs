@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Discord;
 using Discord.Net;
@@ -10,18 +11,22 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using RankedTracker.Data;
 using RankedTracker.Models;
+using RankedTracker.Services.Rendering;
 
 namespace RankedTracker.Services;
 
 public sealed class DiscordMatchPublisher(
     DiscordSocketClient client,
     DiscordRestConfig webhookConfig,
+    IMatchImageRenderer renderer,
     IDbContextFactory<BotDbContext> databases,
     ILogger<DiscordMatchPublisher> logger) : IMatchPublisher, IDisposable
 {
     private const string WebhookName = "RankedTracker";
 
     private readonly ConcurrentDictionary<ulong, DiscordWebhookClient> _webhooks = new();
+    // La même card sert à tous les salons : l'image n'est dessinée qu'une fois.
+    private readonly ConditionalWeakTable<MatchCard, Task<byte[]?>> _images = new();
     private ulong? _applicationId;
 
     public async Task<PublishResult> PublishAsync(TrackedChannel channel, MatchCard card, CancellationToken ct = default)
@@ -110,13 +115,23 @@ public sealed class DiscordMatchPublisher(
                 _webhooks[id] = webhook;
             }
 
-            await webhook.SendMessageAsync(
-                embeds: [MatchEmbedBuilder.BuildEmbed(card, includeAuthor: false)],
-                username: SanitizeUsername(card.PlayerName),
-                avatarUrl: card.AvatarUrl,
-                options: new RequestOptions { CancelToken = ct },
-                allowedMentions: AllowedMentions.None,
-                components: MatchEmbedBuilder.BuildComponents(card));
+            var options = new RequestOptions { CancelToken = ct };
+            var username = SanitizeUsername(card.PlayerName);
+            var components = MatchEmbedBuilder.BuildComponents(card);
+
+            if (await ImageAsync(card, ct) is not { } image
+                || !await TrySendImageAsync(card, image, file => webhook.SendFileAsync(file, card.Content,
+                    username: username, avatarUrl: card.AvatarUrl, options: options,
+                    allowedMentions: AllowedMentions.None, components: components), channel.ChannelId))
+            {
+                await webhook.SendMessageAsync(
+                    embeds: [MatchEmbedBuilder.BuildEmbed(card, includeAuthor: false)],
+                    username: username,
+                    avatarUrl: card.AvatarUrl,
+                    options: options,
+                    allowedMentions: AllowedMentions.None,
+                    components: components);
+            }
             return true;
         }
         catch (InvalidOperationException)
@@ -157,15 +172,60 @@ public sealed class DiscordMatchPublisher(
         }
     }
 
-    private static async Task<PublishResult> SendAsBotAsync(ITextChannel channel, MatchCard card, CancellationToken ct)
+    private async Task<PublishResult> SendAsBotAsync(ITextChannel channel, MatchCard card, CancellationToken ct)
     {
-        await channel.SendMessageAsync(
-            embed: MatchEmbedBuilder.BuildEmbed(card, includeAuthor: true),
-            options: new RequestOptions { CancelToken = ct },
-            allowedMentions: AllowedMentions.None,
-            components: MatchEmbedBuilder.BuildComponents(card));
+        var options = new RequestOptions { CancelToken = ct };
+        var components = MatchEmbedBuilder.BuildComponents(card);
+        // Sans webhook le message est au nom du bot : le joueur passe dans le texte.
+        var content = $"**{TextUtils.EscapeMarkdown(card.PlayerName)}** · {card.Content}";
+
+        if (await ImageAsync(card, ct) is not { } image
+            || !await TrySendImageAsync(card, image, file => channel.SendFileAsync(file, content, options: options,
+                allowedMentions: AllowedMentions.None, components: components), channel.Id))
+        {
+            await channel.SendMessageAsync(
+                embed: MatchEmbedBuilder.BuildEmbed(card, includeAuthor: true),
+                options: options,
+                allowedMentions: AllowedMentions.None,
+                components: components);
+        }
         return PublishResult.Published;
     }
+
+    private Task<byte[]?> ImageAsync(MatchCard card, CancellationToken ct)
+    {
+        if (card.Banner is not { } banner)
+            return Task.FromResult<byte[]?>(null);
+        if (_images.TryGetValue(card, out var rendered) && !rendered.IsFaulted && !rendered.IsCanceled)
+            return rendered;
+
+        rendered = renderer.RenderBannerAsync(banner, ct);
+        _images.AddOrUpdate(card, rendered);
+        return rendered;
+    }
+
+    /// <summary>Faux si Discord refuse le fichier : la partie part alors en texte.</summary>
+    private async Task<bool> TrySendImageAsync(MatchCard card, byte[] image, Func<FileAttachment, Task> send, ulong channelId)
+    {
+        using var stream = new MemoryStream(image, writable: false);
+        using var file = new FileAttachment(stream, card.FileName, card.AltText);
+        try
+        {
+            await send(file);
+            return true;
+        }
+        catch (HttpException ex) when (IsFileRefusal(ex))
+        {
+            logger.LogWarning("Image refusée dans le salon {Channel} (code {Code}, HTTP {Status}) : envoi en texte. " +
+                              "Vérifiez le droit « Joindre des fichiers ».",
+                channelId, (int?)ex.DiscordCode, (int)ex.HttpCode);
+            return false;
+        }
+    }
+
+    private static bool IsFileRefusal(HttpException exception) =>
+        exception.HttpCode == HttpStatusCode.RequestEntityTooLarge
+        || Classify(exception) is PublishResult.Forbidden or PublishResult.Rejected;
 
     private async Task SaveWebhookAsync(TrackedChannel channel, ulong? id, string? token, CancellationToken ct)
     {

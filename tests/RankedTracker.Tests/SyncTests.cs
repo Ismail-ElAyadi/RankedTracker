@@ -74,8 +74,10 @@ public sealed class SyncTests : IDisposable
 
         Assert.Equal([Id(1), Id(2), Id(3)], _w.Publisher.SentTo(ChannelA));
         Assert.Equal([Id(1), Id(2), Id(3)], _w.Publisher.SentTo(ChannelB));
-        Assert.Equal("LP non disponible (rattrapage)", RankField(0));
-        Assert.Contains("85 LP (+35 sur 3 parties)", RankField(4));
+        // Trois parties lues pour trois parties comptées par Riot : répartition estimée.
+        Assert.Equal("≈ +11 LP", RankField(0));
+        Assert.Equal("≈ +12 LP", RankField(2));
+        Assert.Contains("85 LP (≈ +12)", RankField(4));
     }
 
     [Fact]
@@ -180,9 +182,9 @@ public sealed class SyncTests : IDisposable
 
     [Theory]
     [InlineData("GOLD", "II", 29, 10, 11, "GOLD II\n29 LP (-21)")]
-    [InlineData("GOLD", "I", 10, 11, 10, "GOLD I\n10 LP (+60)")]
-    [InlineData("GOLD", "III", 75, 10, 11, "GOLD III\n75 LP (-75)")]
-    [InlineData("PLATINUM", "IV", 5, 11, 10, "PLATINUM IV\n5 LP (+155)")]
+    [InlineData("GOLD", "I", 10, 11, 10, "GOLD I\n10 LP (+60)\nPROMOTION")]
+    [InlineData("GOLD", "III", 75, 10, 11, "GOLD III\n75 LP (-75)\nRELÉGATION")]
+    [InlineData("PLATINUM", "IV", 5, 11, 10, "PLATINUM IV\n5 LP (+155)\nPROMOTION")]
     public async Task Exact_delta_after_one_game(string tier, string division, int lp, int wins, int losses, string expected)
     {
         await Ready();
@@ -206,7 +208,7 @@ public sealed class SyncTests : IDisposable
 
         await _w.Run();
 
-        Assert.EndsWith("MASTER\n12 LP (+32)", RankField(0));
+        Assert.EndsWith("MASTER\n12 LP (+32)\nPROMOTION", RankField(0));
     }
 
     [Fact]

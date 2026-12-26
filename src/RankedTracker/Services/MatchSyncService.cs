@@ -204,7 +204,18 @@ public sealed class MatchSyncService(
 
             var carrierId = played.Count > 0 ? played[^1].Id : null;
             var delta = stored is null ? null : RankMath.Delta(stored, current);
-            plans[queue.Key] = new QueuePlan(current, carrierId, delta, Math.Max(1, games));
+            var change = delta is null ? RankChange.None : RankMath.Change(stored!, current);
+
+            // Estimation seulement si les parties lues sont exactement celles que Riot a comptées.
+            var estimates = new Dictionary<string, int>();
+            if (delta is { } total && games > 1 && games == played.Count
+                && LpEstimator.Estimate(total, played.Select(m => m.Match.FindParticipant(player.Puuid)!.Win).ToList())
+                    is { } shares)
+            {
+                for (var i = 0; i < played.Count; i++)
+                    estimates[played[i].Id] = shares[i];
+            }
+            plans[queue.Key] = new QueuePlan(current, carrierId, delta, Math.Max(1, games), change, estimates);
         }
 
         foreach (var (id, match) in matches)
@@ -222,7 +233,7 @@ public sealed class MatchSyncService(
             {
                 Match = match,
                 Player = participant,
-                Rank = CardRankFor(plan, match, isCarrier, ranked),
+                Rank = CardRankFor(plan, id, match, isCarrier, ranked),
                 Region = player.Region,
                 GameName = NonEmpty(participant.RiotIdGameName, player.GameName),
                 TagLine = NonEmpty(participant.RiotIdTagline, player.TagLine),
@@ -242,11 +253,18 @@ public sealed class MatchSyncService(
         }
     }
 
-    private static CardRank CardRankFor(QueuePlan plan, MatchDto match, bool isCarrier,
+    private static CardRank CardRankFor(QueuePlan plan, string matchId, MatchDto match, bool isCarrier,
         List<(string Id, MatchDto Match)> ranked)
     {
+        var estimated = plan.Estimates.TryGetValue(matchId, out var share);
         if (isCarrier)
-            return new CardRank(plan.Current, plan.Delta, plan.Games);
+        {
+            return estimated
+                ? new CardRank(plan.Current, share, Estimated: true, Change: plan.Change)
+                : new CardRank(plan.Current, plan.Delta, plan.Games, Change: plan.Change);
+        }
+        if (estimated)
+            return new CardRank(null, share, Estimated: true);
 
         // Un remake ne change pas les LP : le rang actuel reste vrai si rien n'a été joué après.
         var playedAfter = ranked.Any(m => m.Match.Info.QueueId == match.Info.QueueId && !m.Match.IsRemake
@@ -402,5 +420,6 @@ public sealed class MatchSyncService(
 
     private static string NonEmpty(string? value, string fallback) => string.IsNullOrWhiteSpace(value) ? fallback : value;
 
-    private sealed record QueuePlan(RankSnapshot Current, string? CarrierId, int? Delta, int Games);
+    private sealed record QueuePlan(RankSnapshot Current, string? CarrierId, int? Delta, int Games,
+        RankChange Change, IReadOnlyDictionary<string, int> Estimates);
 }
